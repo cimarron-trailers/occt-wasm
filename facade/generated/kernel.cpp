@@ -139,6 +139,7 @@
 #include <TCollection_ExtendedString.hxx>
 #include <TDF_Label.hxx>
 #include <TDataStd_Name.hxx>
+#include <TDataStd_UAttribute.hxx>
 #include <TDocStd_Application.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopAbs_Orientation.hxx>
@@ -156,6 +157,9 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Wire.hxx>
+#include <UnitsMethods.hxx>
+#include <UnitsMethods_LengthUnit.hxx>
+#include <XCAFDoc.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_ColorType.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
@@ -6844,6 +6848,92 @@ std::string OcctKernel::xcafExportGLB(uint32_t docId, double linDeflection, doub
         });
     } catch (const Standard_Failure& e) {
         throw std::runtime_error(std::string("xcafExportGLB: ") + e.what());
+    }
+}
+
+int OcctKernel::xcafNewAssembly(uint32_t docId) {
+    try {
+        auto it = xcafDocs_.find(docId);
+        if (it == xcafDocs_.end())
+            throw std::runtime_error("xcafNewAssembly: invalid document ID");
+        
+        Handle(XCAFDoc_ShapeTool) shapeTool =
+            XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+        TDF_Label label = shapeTool->NewShape();
+        TDataStd_UAttribute::Set(label, XCAFDoc::AssemblyGUID());
+        return registerLabel(it->second, label);
+    } catch (const Standard_Failure& e) {
+        throw std::runtime_error(std::string("xcafNewAssembly: ") + e.what());
+    }
+}
+
+int OcctKernel::xcafAddComponentAt(uint32_t docId, int parentLabelId, int placedLabelId, double r00, double r01, double r02, double tx, double r10, double r11, double r12, double ty, double r20, double r21, double r22, double tz) {
+    try {
+        auto it = xcafDocs_.find(docId);
+        if (it == xcafDocs_.end())
+            throw std::runtime_error("xcafAddComponentAt: invalid document ID");
+        
+        Handle(XCAFDoc_ShapeTool) shapeTool =
+            XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+        TDF_Label parentLabel = lookupLabel(it->second.labelRegistry, parentLabelId);
+        TDF_Label placedLabel = lookupLabel(it->second.labelRegistry, placedLabelId);
+        if (!shapeTool->IsAssembly(parentLabel))
+            throw std::runtime_error("xcafAddComponentAt: the parent must be an assembly");
+        if (shapeTool->IsReference(placedLabel))
+            throw std::runtime_error(
+                "xcafAddComponentAt: the placed label must be a part or an assembly, not a component");
+        if (placedLabel == parentLabel)
+            throw std::runtime_error("xcafAddComponentAt: an assembly cannot contain itself");
+        
+        // A STEP component's placement is rigid: a rotation and a translation. A matrix
+        // that scales, shears or reflects is refused here, never written as another.
+        const double r[3][3] = {{r00, r01, r02}, {r10, r11, r12}, {r20, r21, r22}};
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                const double dot = r[0][i] * r[0][j] + r[1][i] * r[1][j] + r[2][i] * r[2][j];
+                if (std::abs(dot - (i == j ? 1.0 : 0.0)) > 1e-9)
+                    throw std::runtime_error(
+                        "xcafAddComponentAt: the placement is not rigid: it scales or shears");
+            }
+        }
+        const double det = r00 * (r11 * r22 - r12 * r21) - r01 * (r10 * r22 - r12 * r20) +
+                           r02 * (r10 * r21 - r11 * r20);
+        if (det < 0)
+            throw std::runtime_error(
+                "xcafAddComponentAt: the placement reflects, and a component cannot be mirrored");
+        
+        gp_Trsf trsf;
+        trsf.SetValues(r00, r01, r02, tx, r10, r11, r12, ty, r20, r21, r22, tz);
+        TDF_Label compLabel = shapeTool->AddComponent(parentLabel, placedLabel, TopLoc_Location(trsf));
+        if (compLabel.IsNull())
+            throw std::runtime_error("xcafAddComponentAt: the component was not added");
+        // No UpdateAssemblies here: it recomputes every assembly in the document, so
+        // running it per component made adding N of them quadratic. The export runs it
+        // once, before it writes.
+        return registerLabel(it->second, compLabel);
+    } catch (const Standard_Failure& e) {
+        throw std::runtime_error(std::string("xcafAddComponentAt: ") + e.what());
+    }
+}
+
+std::string OcctKernel::xcafExportSTEPInUnit(uint32_t docId, const std::string& unit) {
+    try {
+        auto it = xcafDocs_.find(docId);
+        if (it == xcafDocs_.end())
+            throw std::runtime_error("xcafExportSTEPInUnit: invalid document ID");
+        
+        StepWriteOptions options;
+        options.unit = stepLengthUnit(unit, "xcafExportSTEPInUnit");
+        
+        Handle(XCAFDoc_ShapeTool) shapeTool =
+            XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+        // Once, for every component xcafAddComponentAt added.
+        shapeTool->UpdateAssemblies();
+        XCAFDoc_DocumentTool::SetLengthUnit(
+            it->second.doc, UnitsMethods::GetLengthUnitScale(options.unit, UnitsMethods_LengthUnit_Meter));
+        return writeStep(it->second.doc, options, "xcafExportSTEPInUnit");
+    } catch (const Standard_Failure& e) {
+        throw std::runtime_error(std::string("xcafExportSTEPInUnit: ") + e.what());
     }
 }
 

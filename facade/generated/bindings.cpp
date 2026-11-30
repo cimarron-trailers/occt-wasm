@@ -448,6 +448,9 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
             return val::global("Uint8Array").new_(typed_memory_view(
                 bytes.size(), reinterpret_cast<const uint8_t*>(bytes.data())));
         })
+        .function("xcafNewAssembly", &OcctKernel::xcafNewAssembly)
+        .function("xcafAddComponentAt", &OcctKernel::xcafAddComponentAt)
+        .function("xcafExportSTEPInUnit", &OcctKernel::xcafExportSTEPInUnit)
 
         // marshal
         .function("allocBytes", &OcctKernel::allocBytes)
